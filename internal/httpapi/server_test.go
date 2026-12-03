@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,5 +88,22 @@ func TestRecoverTurnsPanicInto500(t *testing.T) {
 	h := WithRecover(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("bug") }))
 	if rec := do(t, h, "/"); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status %d, want 500", rec.Code)
+	}
+}
+
+// The front page links to searches 30 days ahead, so they are never in the past.
+func TestHomeLinksToFutureDate(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	s := NewServer(nil, nil, nil, func() time.Time { return now })
+	rec := httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "date=2027-01-03") {
+		t.Fatalf("code %d, body missing future date", rec.Code)
+	}
+	// other unknown paths still 404
+	rec = httptest.NewRecorder()
+	s.Routes().ServeHTTP(rec, httptest.NewRequest("GET", "/nope", nil))
+	if rec.Code != 404 {
+		t.Fatalf("unknown path: %d", rec.Code)
 	}
 }

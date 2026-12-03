@@ -50,6 +50,7 @@ func (s *Server) Routes(searchMW ...Middleware) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/v1/search", Chain(http.HandlerFunc(s.handleSearch), searchMW...))
 	mux.HandleFunc("GET /api/v1/airports", s.handleAirports)
+	mux.HandleFunc("GET /{$}", s.handleHome) // browser front page; {$} = exactly "/"
 	mux.HandleFunc("GET /api/v1/suppliers", s.handleSuppliers)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
