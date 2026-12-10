@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flight Search Aggregator · live option stream</title>
+<style>
+:root{--bg:#0b0d1a;--panel:#12152b;--line:#232850;--text:#e8ecff;--muted:#9aa3d0;--accent:#5ef0ff;--good:#4ade80;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}
+main{max-width:1040px;margin:0 auto;padding:32px 20px 60px}
+h1{margin:0;font-size:26px;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:4px 0 24px}
+a{color:var(--accent)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;background:#151936;border-radius:6px;padding:1px 6px}
+.tabs{display:flex;gap:4px;margin-bottom:12px}
+.tab{background:none;border:1px solid var(--line);color:var(--muted);padding:8px 14px;border-radius:8px;cursor:pointer;font:inherit}
+.tab[aria-selected=true]{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:600}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+select,input{background:#0b0d1a;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:8px 10px;font:inherit;min-width:0}
+input[type=number]{width:70px}
+.check{flex-direction:row;align-items:center;gap:6px;padding-bottom:9px}
+button.go{background:var(--accent);color:var(--bg);border:0;border-radius:8px;padding:9px 18px;font:inherit;font-weight:700;cursor:pointer}
+button.go:disabled{opacity:.5;cursor:wait}
+button.small{background:none;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:4px 10px;font:inherit;font-size:13px;cursor:pointer}
+button.small:hover{border-color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 6px;min-height:30px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:13px;color:var(--muted);transition:all .2s}
+.chip.ok{border-color:var(--good);color:var(--good)}
+.chip.timeout,.chip.circuit-open{border-color:var(--warn);color:var(--warn)}
+.chip.error{border-color:var(--bad);color:var(--bad)}
+.chip.cache{border-color:var(--accent);color:var(--accent)}
+.meta{color:var(--muted);font-size:13px;min-height:20px}
+table{width:100%;border-collapse:collapse;margin-top:10px}
+th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);padding:8px 6px}
+td{padding:9px 6px;border-bottom:1px solid #1a1e3d;vertical-align:middle}
+td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.new{animation:flash 1.2s ease-out}
+tr.cheaper td.price{color:var(--good)}
+@keyframes flash{from{background:rgba(94,240,255,.18)}to{background:transparent}}
+.tag{font-size:11px;color:var(--muted)}
+.badge{font-size:12px;border-radius:6px;padding:2px 8px;white-space:nowrap}
+.b-confirmed{background:rgba(74,222,128,.12);color:var(--good)}
+.b-price_changed{background:rgba(251,191,36,.12);color:var(--warn)}
+.b-sold_out,.b-unavailable,.b-expired{background:rgba(248,113,113,.12);color:var(--bad)}
+.legs{display:flex;flex-direction:column;gap:8px}
+.leg{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.leg .n{width:22px;color:var(--muted);padding-bottom:9px}
+.it{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px}
+.it-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.it-total{font-size:18px;font-weight:700}
+.seg{display:grid;grid-template-columns:90px 1fr auto;gap:10px;font-size:14px;padding:6px 0;border-top:1px dashed #1f2448}
+.seg:first-of-type{border-top:0}
+.hidden{display:none}
+.how{margin-top:28px;color:var(--muted);font-size:14px}
+.how li{margin:6px 0}
+</style>
+</head>
+<body>
+<main>
+  <h1>Flight Search Aggregator</h1>
+  <p class="sub">Go · option stream over SSE · return &amp; multi-city · revalidation before booking · circuit breakers · singleflight · LRU/Redis cache</p>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-tab="oneway">One-way (live stream)</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="trip">Return / multi-city</button>
+  </div>
+
+  <!-- ONE-WAY: option stream -->
+  <section id="oneway" class="panel">
+    <form id="ow-form" class="row">
+      <label>From <select name="from"></select></label>
+      <label>To <select name="to"></select></label>
+      <label>Date <input type="date" name="date" required></label>
+      <label>Adults <input type="number" name="adults" min="1" max="9" value="1"></label>
+      <label>Cabin <select name="cabin"><option>economy</option><option>premium</option><option>business</option></select></label>
+      <label class="check"><input type="checkbox" name="nonstop"> Non-stop only</label>
+      <button class="go" type="submit">Stream options</button>
+    </form>
+    <div class="chips" id="ow-chips"></div>
+    <div class="meta" id="ow-meta">Options appear the moment each supplier answers. A cheaper copy of a flight replaces the row in place.</div>
+    <table id="ow-table" class="hidden">
+      <thead><tr><th>Flight</th><th>Departs</th><th>Arrives</th><th>Stops</th><th>Supplier</th><th>Price</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <!-- TRIP: return / multi-city -->
+  <section id="trip" class="panel hidden">
+    <form id="trip-form">
+      <div class="legs" id="legs"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="small" type="button" id="add-leg">+ Add leg</button>
+        <label>Adults <input type="number" name="adults" min="1" max="9" value="1"></label>
+        <label>Cabin <select name="cabin"><option>economy</option><option>premium</option><option>business</option></select></label>
+        <button class="go" type="submit">Search trip</button>
+      </div>
+    </form>
+    <div class="meta" id="trip-meta" style="margin-top:12px">Each leg is searched one-way in parallel; the cheapest combinations that actually connect (90 min minimum) are built with a min-heap.</div>
+    <div id="trip-results"></div>
+  </section>
+
+  <div class="how">
+    <strong>Raw JSON endpoints</strong>
+    <ul>
+      <li><a href="/api/v1/search/stream?from=BOM&to=DXB&date={{DATE}}">Option stream (SSE): Mumbai → Dubai</a> <span class="tag">GET /api/v1/search/stream</span></li>
+      <li><a href="/api/v1/search?from=BOM&to=DXB&date={{DATE}}&sort=price&limit=5">Cheapest 5: Mumbai → Dubai</a> <span class="tag">GET /api/v1/search</span></li>
+      <li><a href="/api/v1/search?from=BOM&to=DEL&date={{DATE}}&sort=duration&maxStops=0&limit=5">Fastest non-stop: Mumbai → Delhi</a></li>
+      <li><a href="/api/v1/search/trip?legs=BOM-DEL-{{DATE}},DEL-BOM-{{DATE2}}&limit=5">Return trip: Mumbai ⇄ Delhi</a> <span class="tag">GET /api/v1/search/trip</span></li>
+      <li><code>POST /api/v1/revalidate {"optionIds": ["…"]}</code> re-prices options before booking</li>
+      <li><a href="/api/v1/suppliers">Circuit breaker state</a> · <a href="/metrics">Metrics</a> · <a href="/api/v1/airports">Airports</a></li>
+    </ul>
+    Code: <a href="https://github.com/razi-king/flight-search-aggregator">github.com/razi-king/flight-search-aggregator</a>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const rupees = p => "₹" + (p / 100).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+const hm = iso => iso.slice(11, 16);
+const day = iso => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
+const addDays = n => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let airports = [];
+
+// ---------- tabs ----------
+document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => {
+  document.querySelectorAll(".tab").forEach(x => x.setAttribute("aria-selected", x === t));
+  $("#oneway").classList.toggle("hidden", t.dataset.tab !== "oneway");
+  $("#trip").classList.toggle("hidden", t.dataset.tab !== "trip");
+}));
+
+function airportSelect(sel, value) {
+  sel.innerHTML = airports.map(a => `<option value="${a.Code}">${a.Code} · ${esc(a.City)}</option>`).join("");
+  sel.value = value;
+}
+
+// ---------- revalidation (shared) ----------
+async function revalidate(ids) {
+  const r = await fetch("/api/v1/revalidate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ optionIds: ids }) });
+  if (!r.ok) throw new Error("revalidate failed: " + r.status);
+  return r.json();
+}
+function badge(res) {
+  const label = {
+    confirmed: "✓ price confirmed",
+    price_changed: (res.diffPaise > 0 ? "▲ " : "▼ ") + rupees(Math.abs(res.diffPaise)) + " → " + rupees(res.newPricePaise),
+    sold_out: "sold out", unavailable: "supplier didn't answer", expired: "expired, search again",
+  }[res.status] || res.status;
+  const how = res.method ? ` <span class="tag">via ${res.method}</span>` : "";
+  return `<span class="badge b-${res.status}">${label}</span>${how}`;
+}
+
+// ---------- one-way: option stream ----------
+let es = null;
+$("#ow-form").addEventListener("submit", e => {
+  e.preventDefault();
+  if (es) es.close();
+  const f = new FormData(e.target);
+  const params = new URLSearchParams({ from: f.get("from"), to: f.get("to"), date: f.get("date"), adults: f.get("adults"), cabin: f.get("cabin"), maxStops: f.get("nonstop") ? "0" : "-1" });
+  const tbody = $("#ow-table tbody");
+  const rows = new Map(); // flight key -> option currently shown
+  const btn = $("#ow-form .go");
+  tbody.innerHTML = ""; $("#ow-chips").innerHTML = ""; $("#ow-table").classList.add("hidden");
+  $("#ow-meta").textContent = "Asking every supplier at once…";
+  btn.disabled = true;
+  const t0 = performance.now();
+  let first = null;
+
+  es = new EventSource("/api/v1/search/stream?" + params);
+  es.addEventListener("options", ev => {
+    const d = JSON.parse(ev.data);
+    const ms = Math.round(performance.now() - t0);
+    const s = d.supplier;
+    const name = s.name === "cache" ? "cache hit" : s.name;
+    $("#ow-chips").insertAdjacentHTML("beforeend",
+      `<span class="chip ${s.name === "cache" ? "cache" : s.status}">${esc(name)} · ${s.status === "ok" ? d.options.length + " shown" : s.status} · ${ms} ms</span>`);
+    if (d.options.length && first === null) first = ms;
+    for (const o of d.options) {
+      const key = o.flightNumber + "|" + o.departure;
+      const prev = rows.get(key);
+      rows.set(key, o);
+      let tr = tbody.querySelector(`tr[data-key="${CSS.escape(key)}"]`);
+      if (!tr) { tr = document.createElement("tr"); tr.dataset.key = key; tbody.appendChild(tr); }
+      tr.className = prev ? "new cheaper" : "new";
+      tr.dataset.price = o.pricePaise;
+      tr.innerHTML = `<td><strong>${esc(o.flightNumber)}</strong><div class="tag">${esc(o.airline)}</div></td>
+        <td class="num">${hm(o.departure)}</td><td class="num">${hm(o.arrival)}</td>
+        <td>${o.stops === 0 ? "non-stop" : o.stops + " stop"}</td>
+        <td>${esc(o.supplier)}${prev ? `<div class="tag">was ${rupees(prev.pricePaise)} via ${esc(prev.supplier)}</div>` : ""}</td>
+        <td class="num price"><strong>${rupees(o.pricePaise)}</strong></td>
+        <td class="rv"><button class="small" data-id="${o.optionId}">Check price</button></td>`;
+    }
+    // keep rows sorted by price as they stream in
+    [...tbody.children].sort((a, b) => a.dataset.price - b.dataset.price).forEach(r => tbody.appendChild(r));
+    $("#ow-table").classList.toggle("hidden", rows.size === 0);
+  });
+  es.addEventListener("done", ev => {
+    const d = JSON.parse(ev.data);
+    es.close(); btn.disabled = false;
+    $("#ow-meta").textContent = d.cached
+      ? `${d.total} options from the cache in ${d.tookMs} ms. Search again after a minute for a fresh stream.`
+      : `${d.total} distinct options. First options after ${first ?? "–"} ms; all suppliers done after ${d.tookMs} ms. A non-streaming search would have shown nothing until then.`;
+  });
+  es.addEventListener("error", () => {
+    if (es.readyState !== EventSource.CLOSED) { es.close(); btn.disabled = false; $("#ow-meta").textContent = "Stream interrupted. Please try again."; }
+  });
+});
+
+$("#ow-table").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-id]");
+  if (!b) return;
+  const cell = b.parentElement;
+  cell.innerHTML = '<span class="tag">checking…</span>';
+  try { cell.innerHTML = badge((await revalidate([b.dataset.id])).results[0]); }
+  catch { cell.innerHTML = '<span class="badge b-unavailable">error</span>'; }
+});
+
+// ---------- return / multi-city ----------
+function addLeg(from, to, date) {
+  const legs = $("#legs");
+  if (legs.children.length >= 6) return;
+  const n = legs.children.length + 1;
+  legs.insertAdjacentHTML("beforeend", `<div class="leg"><span class="n">${n}</span>
+    <label>From <select class="from"></select></label><label>To <select class="to"></select></label>
+    <label>Date <input type="date" class="date" required></label>
+    <button class="small rm" type="button" title="Remove leg">✕</button></div>`);
+  const el = legs.lastElementChild;
+  airportSelect($(".from", el), from); airportSelect($(".to", el), to);
+  $(".date", el).value = date;
+  renumber();
+}
+function renumber() {
+  [...$("#legs").children].forEach((l, i) => { $(".n", l).textContent = i + 1; $(".rm", l).classList.toggle("hidden", $("#legs").children.length <= 2); });
+  $("#add-leg").disabled = $("#legs").children.length >= 6;
+}
+$("#legs").addEventListener("click", e => { if (e.target.classList.contains("rm")) { e.target.closest(".leg").remove(); renumber(); } });
+$("#add-leg").addEventListener("click", () => {
+  const last = $("#legs").lastElementChild;
+  addLeg($(".to", last).value, $(".from", $("#legs").firstElementChild).value, $(".date", last).value);
+});
+
+$("#trip-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const legs = [...$("#legs").children].map(l => `${$(".from", l).value}-${$(".to", l).value}-${$(".date", l).value}`).join(",");
+  const f = new FormData(e.target);
+  const btn = $("#trip-form .go"); btn.disabled = true;
+  $("#trip-meta").textContent = "Searching every leg in parallel…"; $("#trip-results").innerHTML = "";
+  try {
+    const r = await fetch("/api/v1/search/trip?" + new URLSearchParams({ legs, adults: f.get("adults"), cabin: f.get("cabin"), limit: "8" }));
+    const d = await r.json();
+    if (!r.ok) { $("#trip-meta").textContent = Object.values(d.fields || {}).join(" · ") || d.message; return; }
+    const legInfo = d.legs.map((l, i) => `leg ${i + 1}: ${l.options} options${l.cached ? " (cached)" : ""}`).join(" · ");
+    $("#trip-meta").textContent = `${d.itineraries.length} cheapest connecting itineraries in ${d.tookMs} ms — ${legInfo}`;
+    $("#trip-results").innerHTML = d.itineraries.map((it, i) => `<div class="it">
+      <div class="it-head"><div><span class="it-total">${rupees(it.totalPricePaise)}</span> <span class="tag">#${i + 1} · ${Math.floor(it.totalDurationMinutes / 60)}h ${it.totalDurationMinutes % 60}m in the air</span></div>
+      <div class="rv"><button class="small" data-ids="${it.optionIds.join(",")}">Check all prices</button></div></div>
+      ${it.segments.map(s => `<div class="seg"><span class="tag">${day(s.departure)}</span>
+        <span><strong>${s.from} ${hm(s.departure)} → ${s.to} ${hm(s.arrival)}</strong> · ${esc(s.flightNumber)} ${esc(s.airline)} · ${s.stops ? s.stops + " stop" : "non-stop"}</span>
+        <span class="num">${rupees(s.pricePaise)} <span class="tag">${esc(s.supplier)}</span></span></div>`).join("")}
+    </div>`).join("") || '<p class="meta">No combinations connect. Try different dates.</p>';
+  } catch { $("#trip-meta").textContent = "Search failed. Please try again."; }
+  finally { btn.disabled = false; }
+});
+
+$("#trip-results").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-ids]");
+  if (!b) return;
+  const cell = b.parentElement;
+  cell.innerHTML = '<span class="tag">checking every segment in parallel…</span>';
+  try {
+    const d = await revalidate(b.dataset.ids.split(","));
+    const summary = !d.bookable ? '<span class="badge b-sold_out">not bookable as shown</span>'
+      : d.priceChanged ? `<span class="badge b-price_changed">new total ${rupees(d.totalNewPricePaise)} (was ${rupees(d.totalOldPricePaise)})</span>`
+      : '<span class="badge b-confirmed">✓ all prices confirmed</span>';
+    cell.innerHTML = `${summary} <span class="tag">${d.tookMs} ms</span><div>${d.results.map(badge).join(" ")}</div>`;
+  } catch { cell.innerHTML = '<span class="badge b-unavailable">error</span>'; }
+});
+
+// ---------- boot ----------
+(async () => {
+  try { airports = (await (await fetch("/api/v1/airports")).json()).airports; }
+  catch { airports = [{ Code: "BOM", City: "Mumbai" }, { Code: "DEL", City: "Delhi" }]; }
+  const ow = $("#ow-form");
+  airportSelect(ow.from, "BOM"); airportSelect(ow.to, "DXB");
+  ow.date.value = addDays(30);
+  addLeg("BOM", "DEL", addDays(30)); addLeg("DEL", "BOM", addDays(37));
+})();
+</script>
+</body>
+</html>

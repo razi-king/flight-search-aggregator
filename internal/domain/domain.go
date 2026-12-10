@@ -12,6 +12,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strings"
 	"time"
 )
@@ -156,6 +157,23 @@ type Offer struct {
 	// (0.1 + 0.2 != 0.3), and money must never drift by a paisa. Integers are exact.
 	PricePaise int64 `json:"pricePaise"`
 	SeatsLeft  int   `json:"seatsLeft"`
+	// OptionID is OUR id for "this offer, for this search" (see WithOptionID).
+	// The client sends it back to revalidate the price before booking.
+	OptionID string `json:"optionId,omitempty"`
+}
+
+// WithOptionID returns a copy of o stamped with a stable option id.
+//
+// WHY NOT JUST USE o.ID? The supplier's id names a flight, not a price: the
+// same flight costs more for 3 adults than for 1, or in business. The option
+// id hashes the supplier id TOGETHER WITH the search key, so each priced
+// option is unique, and the same search always produces the same ids (so a
+// cached result and a fresh one agree).
+func (o Offer) WithOptionID(q SearchQuery) Offer {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(q.Key() + "|" + o.Supplier + "|" + o.ID))
+	o.OptionID = fmt.Sprintf("%016x", h.Sum64())
+	return o
 }
 
 // DedupeKey identifies the SAME physical flight across suppliers.

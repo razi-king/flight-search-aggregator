@@ -64,6 +64,11 @@ func (s *statusRecorder) WriteHeader(code int) {
 	s.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap exposes the real ResponseWriter. http.ResponseController uses it to
+// reach Flush through this wrapper; without it, streaming responses would sit
+// in a buffer until the handler returned.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 // WithLogging writes one structured log line per request.
 func WithLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +104,7 @@ func WithCORS(origins []string) Middleware {
 			if o := r.Header.Get("Origin"); allowed[o] || allowed["*"] {
 				w.Header().Set("Access-Control-Allow-Origin", o)
 				w.Header().Set("Vary", "Origin")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Request-ID")
 			}
 			if r.Method == http.MethodOptions {
