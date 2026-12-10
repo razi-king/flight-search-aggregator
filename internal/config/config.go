@@ -25,6 +25,9 @@ type Config struct {
 	RatePerMinute   int
 	RateBurst       int
 	AllowedOrigins  []string
+	OptionTTL       time.Duration // how long a shown option can be revalidated
+	OptionStoreSize int           // max options remembered
+	MinConnection   time.Duration // shortest allowed layover between trip legs
 }
 
 // Load reads the environment and fills defaults.
@@ -41,6 +44,9 @@ func Load() Config {
 		RatePerMinute:   num("RATE_PER_MINUTE", 60),
 		RateBurst:       num("RATE_BURST", 10),
 		AllowedOrigins:  list("ALLOWED_ORIGINS", "*"),
+		OptionTTL:       dur("OPTION_TTL", 15*time.Minute),
+		OptionStoreSize: num("OPTION_STORE_SIZE", 50000),
+		MinConnection:   dur("MIN_CONNECTION", 90*time.Minute),
 	}
 }
 

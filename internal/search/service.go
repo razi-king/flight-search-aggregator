@@ -7,6 +7,7 @@ import (
 
 	"github.com/razi-king/flight-search-aggregator/internal/cache"
 	"github.com/razi-king/flight-search-aggregator/internal/domain"
+	"github.com/razi-king/flight-search-aggregator/internal/options"
 )
 
 // Options are per-request choices that do NOT change which flights exist,
@@ -66,12 +67,42 @@ type Service struct {
 	ttl         time.Duration
 	fanoutLimit time.Duration // hard cap for one shared fan-out
 	group       SingleFlight[Result]
+	options     options.Store // optional: remembers shown options for revalidation
 	Stats       Stats
 }
 
 // NewService wires the service.
 func NewService(f Fanout, c cache.OfferCache, ttl, fanoutLimit time.Duration) *Service {
 	return &Service{fanout: f, cache: c, ttl: ttl, fanoutLimit: fanoutLimit}
+}
+
+// WithOptionStore makes the service remember every option it shows, so the
+// client can revalidate one later by its OptionID. Returns s for chaining.
+func (s *Service) WithOptionStore(st options.Store) *Service {
+	s.options = st
+	return s
+}
+
+// stamp gives every offer its OptionID for query q. It builds a NEW slice:
+// the input may be shared with other goroutines.
+func stamp(q domain.SearchQuery, offers []domain.Offer) []domain.Offer {
+	out := make([]domain.Offer, len(offers))
+	for i, o := range offers {
+		out[i] = o.WithOptionID(q)
+	}
+	return out
+}
+
+// remember stores shown options (no-op without a store).
+func (s *Service) remember(q domain.SearchQuery, offers []domain.Offer) {
+	if s.options != nil {
+		s.options.Put(q, offers)
+	}
+}
+
+// echo repeats the normalised query back to the client.
+func echo(q domain.SearchQuery) QueryEcho {
+	return QueryEcho{From: q.From, To: q.To, Date: q.Date.Format("2006-01-02"), Adults: q.Adults, Cabin: string(q.Cabin)}
 }
 
 // Search returns presented results for q, using the cache when it can.
@@ -103,6 +134,7 @@ func (s *Service) Search(ctx context.Context, q domain.SearchQuery, opt Options)
 			workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.fanoutLimit)
 			defer cancel()
 			r := s.fanout.Search(workCtx, q)
+			r.Offers = stamp(q, r.Offers)
 			// 3. Cache only useful results (see Result.AnyOK).
 			if r.AnyOK() {
 				s.cache.Set(workCtx, key, r.Offers, s.ttl)
@@ -114,6 +146,8 @@ func (s *Service) Search(ctx context.Context, q domain.SearchQuery, opt Options)
 		}
 		offers, suppliers, shared = res.Offers, res.Suppliers, wasShared
 	}
+	// Remember what we are about to show (also on cache hits: refreshes expiry).
+	s.remember(q, offers)
 
 	// 4. PRESENTATION. We COPY first: `offers` may be the very slice stored in
 	// the in-memory cache or shared with other callers, and FilterMaxStops
@@ -128,7 +162,7 @@ func (s *Service) Search(ctx context.Context, q domain.SearchQuery, opt Options)
 	}
 
 	return Response{
-		Query:     QueryEcho{From: q.From, To: q.To, Date: q.Date.Format("2006-01-02"), Adults: q.Adults, Cabin: string(q.Cabin)},
+		Query:     echo(q),
 		Offers:    view,
 		Total:     total,
 		Cached:    cached,

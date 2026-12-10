@@ -19,6 +19,7 @@ import (
 	"github.com/razi-king/flight-search-aggregator/internal/cache"
 	"github.com/razi-king/flight-search-aggregator/internal/config"
 	"github.com/razi-king/flight-search-aggregator/internal/httpapi"
+	"github.com/razi-king/flight-search-aggregator/internal/options"
 	"github.com/razi-king/flight-search-aggregator/internal/ratelimit"
 	"github.com/razi-king/flight-search-aggregator/internal/resilience"
 	"github.com/razi-king/flight-search-aggregator/internal/safego"
@@ -75,7 +76,10 @@ func run() error {
 
 	// 3. The search pipeline.
 	agg := search.NewAggregator(suppliers, cfg.SupplierTimeout)
-	svc := search.NewService(agg, offerCache, cfg.CacheTTL, cfg.FanoutLimit)
+	// Options shown to users are remembered for 15 minutes so they can be
+	// revalidated (re-priced) by id before booking.
+	optionStore := options.NewMemory(cfg.OptionTTL, cfg.OptionStoreSize, nil)
+	svc := search.NewService(agg, offerCache, cfg.CacheTTL, cfg.FanoutLimit).WithOptionStore(optionStore)
 
 	// 4. Rate limiter + a background janitor that forgets idle clients.
 	limiter := ratelimit.New(cfg.RatePerMinute, cfg.RateBurst, nil)
@@ -100,7 +104,10 @@ func run() error {
 		}
 		return out
 	}
-	api := httpapi.NewServer(svc, statuses, &svc.Stats, nil)
+	reval := search.NewRevalidator(suppliers, optionStore, cfg.SupplierTimeout)
+	api := httpapi.NewServer(svc, statuses, &svc.Stats, nil).
+		WithRevalidator(reval).
+		WithTrips(svc, cfg.MinConnection)
 	handler := httpapi.Chain(api.Routes(httpapi.WithRateLimit(limiter)),
 		httpapi.WithRequestID, httpapi.WithRecover, httpapi.WithLogging, httpapi.WithCORS(cfg.AllowedOrigins))
 

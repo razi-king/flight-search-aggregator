@@ -23,6 +23,9 @@ type Profile struct {
 	FailureRate float64       // 0.0 = never fails, 0.3 = fails 30% of calls
 	MarkupPct   int           // price added on top of the base fare, in percent
 	Coverage    float64       // share of the route's flights this supplier sells (0..1)
+	// CanReprice: does this supplier offer a revalidation API? Suppliers
+	// without one are revalidated by searching again (see Revalidate).
+	CanReprice bool
 }
 
 // Mock is a fake supplier driven by a Profile.
@@ -33,11 +36,13 @@ type Mock struct {
 	rnd func() float64
 	// sleep waits for d or until ctx ends. Injectable so tests run instantly.
 	sleep func(ctx context.Context, d time.Duration) error
+	// now is the clock used for fare movement on Reprice. Injectable for tests.
+	now func() time.Time
 }
 
 // NewMock builds a Mock with real randomness and real sleeping.
 func NewMock(p Profile) *Mock {
-	return &Mock{p: p, rnd: rand.Float64, sleep: sleepCtx}
+	return &Mock{p: p, rnd: rand.Float64, sleep: sleepCtx, now: time.Now}
 }
 
 // Name implements Supplier.
@@ -70,25 +75,75 @@ func (m *Mock) Search(ctx context.Context, q domain.SearchQuery) ([]domain.Offer
 		if hashUnit(m.p.Name+f.FlightNumber) >= m.p.Coverage {
 			continue // this supplier does not sell this flight
 		}
-		// Integer maths for money: base * (100 + markup) / 100, all in paise.
-		price := f.BasePaise * int64(100+m.p.MarkupPct) / 100 * int64(q.Adults)
-		offers = append(offers, domain.Offer{
-			ID:           fmt.Sprintf("%s-%s-%s", m.p.Name, f.FlightNumber, q.Date.Format("20060102")),
-			Supplier:     m.p.Name,
-			Airline:      f.Airline,
-			FlightNumber: f.FlightNumber,
-			From:         q.From,
-			To:           q.To,
-			Departure:    f.Departure,
-			Arrival:      f.Departure.Add(f.Duration),
-			DurationMins: int(f.Duration.Minutes()),
-			Stops:        f.Stops,
-			Cabin:        q.Cabin,
-			PricePaise:   price,
-			SeatsLeft:    f.Seats,
-		})
+		offers = append(offers, m.offerFor(q, f))
 	}
 	return offers, nil
+}
+
+// offerFor prices one scheduled flight for query q (DRY: Search and Reprice).
+func (m *Mock) offerFor(q domain.SearchQuery, f Flight) domain.Offer {
+	// Integer maths for money: base * (100 + markup) / 100, all in paise.
+	price := f.BasePaise * int64(100+m.p.MarkupPct) / 100 * int64(q.Adults)
+	return domain.Offer{
+		ID:           fmt.Sprintf("%s-%s-%s", m.p.Name, f.FlightNumber, q.Date.Format("20060102")),
+		Supplier:     m.p.Name,
+		Airline:      f.Airline,
+		FlightNumber: f.FlightNumber,
+		From:         q.From,
+		To:           q.To,
+		Departure:    f.Departure,
+		Arrival:      f.Departure.Add(f.Duration),
+		DurationMins: int(f.Duration.Minutes()),
+		Stops:        f.Stops,
+		Cabin:        q.Cabin,
+		PricePaise:   price,
+		SeatsLeft:    f.Seats,
+	}
+}
+
+// Reprice implements Repricer: the "live" price of one offer right now.
+//
+// To make the demo realistic, fares MOVE: every 2-minute window, a stable hash
+// of (offer, window) decides whether this fare went up 3-10 %, down 2-5 %,
+// sold out, or stayed the same. Stable means two checks in the same window
+// agree, like a real fare cache at the airline.
+func (m *Mock) Reprice(ctx context.Context, q domain.SearchQuery, offerID string) (domain.Offer, error) {
+	if !m.p.CanReprice {
+		return domain.Offer{}, ErrRepriceUnsupported
+	}
+	// A revalidation call is quicker than a search, but not free.
+	if err := m.sleep(ctx, m.p.MinLatency); err != nil {
+		return domain.Offer{}, err
+	}
+	for _, f := range Schedule(q) {
+		o := m.offerFor(q, f)
+		if o.ID != offerID {
+			continue
+		}
+		if o.SeatsLeft < q.Adults {
+			return domain.Offer{}, ErrOfferGone // not enough seats for the party
+		}
+		window := m.clock().Unix() / 120
+		u := hashUnit(fmt.Sprintf("%s|%s|%d", offerID, q.Key(), window))
+		switch {
+		case u < 0.15: // fare went up 3-10 %
+			o.PricePaise += o.PricePaise * int64(3+int(u*1000)%8) / 100
+		case u < 0.22: // fare dropped 2-5 %
+			o.PricePaise -= o.PricePaise * int64(2+int(u*1000)%4) / 100
+		case u >= 0.97: // last seat just sold
+			return domain.Offer{}, ErrOfferGone
+		}
+		return o, nil
+	}
+	return domain.Offer{}, ErrOfferGone // the flight is not on this route/day
+}
+
+// clock returns the injected clock, or the real one for hand-built Mocks.
+func (m *Mock) clock() time.Time {
+	if m.now == nil {
+		return time.Now()
+	}
+	return m.now()
 }
 
 // Flight is one scheduled flight on a route (before any supplier prices it).
@@ -182,8 +237,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // cheap but sometimes slow, one budget supplier that fails fairly often.
 func DefaultProfiles() []Profile {
 	return []Profile{
-		{Name: "SkyJet", MinLatency: 120 * time.Millisecond, MaxLatency: 450 * time.Millisecond, FailureRate: 0.02, MarkupPct: 6, Coverage: 0.8},
-		{Name: "AirNova", MinLatency: 200 * time.Millisecond, MaxLatency: 1600 * time.Millisecond, FailureRate: 0.05, MarkupPct: 2, Coverage: 0.7},
+		{Name: "SkyJet", MinLatency: 120 * time.Millisecond, MaxLatency: 450 * time.Millisecond, FailureRate: 0.02, MarkupPct: 6, Coverage: 0.8, CanReprice: true},
+		{Name: "AirNova", MinLatency: 200 * time.Millisecond, MaxLatency: 1600 * time.Millisecond, FailureRate: 0.05, MarkupPct: 2, Coverage: 0.7, CanReprice: true},
 		{Name: "BudgetWings", MinLatency: 80 * time.Millisecond, MaxLatency: 900 * time.Millisecond, FailureRate: 0.25, MarkupPct: 0, Coverage: 0.5},
 	}
 }
